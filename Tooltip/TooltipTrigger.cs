@@ -68,6 +68,8 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
 
     private void OnDisable() {
         if (_isPointerOver) Manager.HideTooltip();
+        // Disabled components get no OnPointerExit, so the flag would otherwise outlive the hover
+        _isPointerOver = false;
     }
 
     protected virtual void OnDestroy() {
