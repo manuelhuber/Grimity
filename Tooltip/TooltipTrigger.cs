@@ -13,8 +13,23 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
     [SerializeField, LabelText("$" + nameof(PlacementLabel))]
     private PlacementConfig placement = PlacementConfig.Cursor;
 
-    [Tooltip("Use the first TooltipAnchor in the parents instead of the reference and placement above, if there is one")]
-    [SerializeField] private bool useParentAnchor;
+    [Tooltip(
+        "Use the first TooltipAnchor in the parents instead of the reference and placement above, if there is one")]
+    [SerializeField]
+    private bool useParentAnchor;
+
+    [Tooltip(
+        "Keep the tooltip open while the pointer is near this trigger or the tooltip, so the player can use what " +
+        "it shows. Its view needs its own Canvas and GraphicRaycaster")]
+    [InfoBox("A tooltip following the mouse can't be reached", InfoMessageType.Warning, nameof(IsUnreachable))]
+    [SerializeField]
+    private bool keepOpenNearby;
+
+    [Tooltip("How far the pointer may move away from this trigger and the tooltip before it closes")]
+    [ShowIf(nameof(keepOpenNearby))]
+    [Min(0)]
+    [SerializeField]
+    private float keepOpenDistance = 8f;
 
     private TooltipData _data;
     protected bool _isPointerOver;
@@ -29,6 +44,7 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
     }
 
     private string PlacementLabel => useParentAnchor ? "Placement (without anchor)" : "Placement";
+    private bool IsUnreachable => keepOpenNearby && !useParentAnchor && reference == TooltipReference.Mouse;
 
     public TooltipReference Reference {
         get => reference;
@@ -89,7 +105,8 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
     }
 
     public void OnPointerExit(PointerEventData eventData) {
-        Manager.HideTooltip();
+        // A tooltip kept open nearby is closed by the manager once the pointer is away from it, too
+        if (!keepOpenNearby) Manager.HideTooltip();
         _isPointerOver = false;
     }
 
@@ -103,7 +120,11 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
         if (!_isPointerOver) return;
         if (_data != null) {
             var (config, rect) = ResolvePlacement();
-            Manager.ShowTooltip(_data, config, rect);
+            if (keepOpenNearby) {
+                Manager.ShowTooltipKeptOpenNearby(_data, config, rect, (RectTransform)transform, keepOpenDistance);
+            } else {
+                Manager.ShowTooltip(_data, config, rect);
+            }
         }
     }
 
