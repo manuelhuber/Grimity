@@ -27,21 +27,11 @@ public class TooltipManager : MonoBehaviour {
     [SerializeField]
     private float keepOpenGraceSeconds = 0.2f;
 
-    private TooltipData _activeData;
-    private TooltipView _activeTooltip;
-    private PlacementConfig _config;
-
-    /// <summary>Placement last used for a rect reference; kept while it fits so the tooltip doesn't jump.</summary>
-    private Placement? _currentPlacement;
-
-    private KeepOpenArea? _keepOpenArea;
-    private float _pointerLeftKeepOpenAreaAt;
+    private readonly OpenTooltip _nestedTooltip = new();
+    private readonly OpenTooltip _tooltip = new();
     private Dictionary<Type, TooltipView> _prefabMap;
-    private RectTransform _reference;
     private Canvas _tooltipCanvas;
     private RectTransform _tooltipContainer;
-
-    private bool IsTrackingMouse => !_reference;
 
     private void Awake() {
         Instance = this;
@@ -51,14 +41,21 @@ public class TooltipManager : MonoBehaviour {
     }
 
     private void LateUpdate() {
-        if (!_activeTooltip || !_activeTooltip.isActiveAndEnabled) return;
-        UpdatePosition();
-        if (_keepOpenArea.HasValue) HideWhenPointerLeftKeepOpenArea(_keepOpenArea.Value);
+        UpdateTooltip(_tooltip);
+        UpdateTooltip(_nestedTooltip);
     }
 
-    /// <summary>Shows a tooltip next to <paramref name="reference"/>, or next to the mouse if it is null.</summary>
-    public void ShowTooltip(TooltipData data, PlacementConfig config, RectTransform reference = null) {
-        Show(data, config, reference, null);
+    /// <summary>
+    /// Shows a tooltip next to <paramref name="reference"/>, or next to the mouse if it is null. If
+    /// <paramref name="trigger"/> is part of an open tooltip, that one stays open below the new one.
+    /// </summary>
+    public void ShowTooltip(
+        TooltipData data,
+        PlacementConfig config,
+        RectTransform reference,
+        RectTransform trigger
+    ) {
+        Show(data, config, reference, trigger, null);
     }
 
     /// <summary>
@@ -73,34 +70,56 @@ public class TooltipManager : MonoBehaviour {
         RectTransform trigger,
         float keepOpenDistance
     ) {
-        Show(data, config, reference, new KeepOpenArea(trigger, keepOpenDistance));
+        Show(data, config, reference, trigger, new KeepOpenArea(trigger, keepOpenDistance));
     }
 
-    public void HideTooltip() {
-        _keepOpenArea = null;
-        if (_activeTooltip) _activeTooltip.gameObject.SetActive(false);
+    /// <summary>
+    /// Hides the open tooltip, or only the one on top of it if <paramref name="trigger"/> is part of the open one.
+    /// </summary>
+    public void HideTooltip(RectTransform trigger) {
+        Hide(TooltipFor(trigger));
     }
 
-    private void Show(TooltipData data, PlacementConfig config, RectTransform reference, KeepOpenArea? keepOpenArea) {
-        _config = config;
-        _reference = reference;
-        _keepOpenArea = keepOpenArea;
-        _pointerLeftKeepOpenAreaAt = float.PositiveInfinity;
+    private OpenTooltip TooltipFor(RectTransform trigger) {
+        var isInsideTooltip = _tooltip.View && trigger.IsChildOf(_tooltip.View.transform);
+        return isInsideTooltip ? _nestedTooltip : _tooltip;
+    }
+
+    private void Hide(OpenTooltip tooltip) {
+        if (tooltip == _tooltip) Hide(_nestedTooltip);
+        tooltip.KeepOpenArea = null;
+        if (tooltip.View) tooltip.View.gameObject.SetActive(false);
+    }
+
+    private void Show(
+        TooltipData data,
+        PlacementConfig config,
+        RectTransform reference,
+        RectTransform trigger,
+        KeepOpenArea? keepOpenArea
+    ) {
+        var tooltip = TooltipFor(trigger);
         // Coming back to the trigger of a tooltip kept open would otherwise rebuild it, e.g. in the middle of a drag
-        var isAlreadyShown = _activeTooltip && _activeTooltip.isActiveAndEnabled && data == _activeData;
+        var isAlreadyShown = tooltip.IsShown && data == tooltip.Data;
+        if (!isAlreadyShown) Hide(tooltip);
+
+        tooltip.Config = config;
+        tooltip.Reference = reference;
+        tooltip.KeepOpenArea = keepOpenArea;
+        tooltip.PointerLeftKeepOpenAreaAt = float.PositiveInfinity;
         if (isAlreadyShown) return;
 
-        _currentPlacement = null;
-        _activeData = data;
+        tooltip.CurrentPlacement = null;
+        tooltip.Data = data;
         var type = data.GetType();
         TooltipView prefab = null;
         while (type != null && !_prefabMap.TryGetValue(type, out prefab))
             type = type.BaseType; // fallback up the hierarchy
 
-        if (_activeTooltip) {
-            _activeTooltip.Dispose();
-            Destroy(_activeTooltip.gameObject);
-            _activeTooltip = null;
+        if (tooltip.View) {
+            tooltip.View.Dispose();
+            Destroy(tooltip.View.gameObject);
+            tooltip.View = null;
         }
 
         if (!prefab) {
@@ -108,50 +127,57 @@ public class TooltipManager : MonoBehaviour {
             return;
         }
 
-        _activeTooltip = Instantiate(prefab, _tooltipContainer);
-        var rectTransform = (RectTransform)_activeTooltip.transform;
-        rectTransform.anchorMin = rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
-        _activeTooltip.Bind(data);
+        tooltip.View = Instantiate(prefab, _tooltipContainer);
+        tooltip.Rect.anchorMin = tooltip.Rect.anchorMax = new Vector2(0.5f, 0.5f);
+        tooltip.View.Bind(data);
         Canvas.ForceUpdateCanvases(); // flush layout so rect sizes are accurate
-        UpdatePosition();
+        UpdatePosition(tooltip);
     }
 
-    private void HideWhenPointerLeftKeepOpenArea(KeepOpenArea area) {
+    private void UpdateTooltip(OpenTooltip tooltip) {
+        if (!tooltip.IsShown) return;
+        UpdatePosition(tooltip);
+        if (tooltip.KeepOpenArea.HasValue) HideWhenPointerLeftKeepOpenArea(tooltip, tooltip.KeepOpenArea.Value);
+    }
+
+    private void HideWhenPointerLeftKeepOpenArea(OpenTooltip tooltip, KeepOpenArea area) {
         if (!area.Trigger || !area.Trigger.gameObject.activeInHierarchy) {
-            HideTooltip();
+            Hide(tooltip);
             return;
         }
 
-        if (IsPointerIn(area) || Mouse.current.leftButton.isPressed) {
-            _pointerLeftKeepOpenAreaAt = float.PositiveInfinity;
+        if (IsPointerIn(tooltip, area) || Mouse.current.leftButton.isPressed) {
+            tooltip.PointerLeftKeepOpenAreaAt = float.PositiveInfinity;
             return;
         }
 
-        _pointerLeftKeepOpenAreaAt = Mathf.Min(_pointerLeftKeepOpenAreaAt, Time.unscaledTime);
-        if (Time.unscaledTime - _pointerLeftKeepOpenAreaAt >= keepOpenGraceSeconds) HideTooltip();
+        tooltip.PointerLeftKeepOpenAreaAt = Mathf.Min(tooltip.PointerLeftKeepOpenAreaAt, Time.unscaledTime);
+        if (Time.unscaledTime - tooltip.PointerLeftKeepOpenAreaAt >= keepOpenGraceSeconds) Hide(tooltip);
     }
 
-    private bool IsPointerIn(KeepOpenArea area) {
+    private bool IsPointerIn(OpenTooltip tooltip, KeepOpenArea area) {
         var pointer = _tooltipContainer.ScreenToLocal(Mouse.current.position.ReadValue());
-        var trigger = area.Trigger.GetRectIn(_tooltipContainer);
-        var tooltip = ((RectTransform)_activeTooltip.transform).GetRectIn(_tooltipContainer);
-        return Grow(trigger, area.Distance).Contains(pointer) || Grow(tooltip, area.Distance).Contains(pointer);
+        var triggerRect = area.Trigger.GetRectIn(_tooltipContainer);
+        var tooltipRect = tooltip.Rect.GetRectIn(_tooltipContainer);
+        return Grow(triggerRect, area.Distance).Contains(pointer) ||
+               Grow(tooltipRect, area.Distance).Contains(pointer);
     }
 
     private static Rect Grow(Rect rect, float distance) {
         return Rect.MinMaxRect(rect.xMin - distance, rect.yMin - distance, rect.xMax + distance, rect.yMax + distance);
     }
 
-    private void UpdatePosition() {
-        var tooltip = (RectTransform)_activeTooltip.transform;
-        if (IsTrackingMouse) {
+    private void UpdatePosition(OpenTooltip tooltip) {
+        if (tooltip.IsTrackingMouse) {
             // Solved from the preferred placement every frame, so it flips back once there's room again
-            tooltip.PlaceNextTo(GetMouseRect(), _tooltipContainer, _config);
+            tooltip.Rect.PlaceNextTo(GetMouseRect(), _tooltipContainer, tooltip.Config);
             return;
         }
 
-        var reference = _reference.GetRectIn(_tooltipContainer);
-        _currentPlacement = tooltip.PlaceNextTo(reference, _tooltipContainer, _config, _currentPlacement).Placement;
+        var reference = tooltip.Reference.GetRectIn(_tooltipContainer);
+        tooltip.CurrentPlacement = tooltip.Rect
+            .PlaceNextTo(reference, _tooltipContainer, tooltip.Config, tooltip.CurrentPlacement)
+            .Placement;
     }
 
     private Rect GetMouseRect() {
@@ -163,6 +189,23 @@ public class TooltipManager : MonoBehaviour {
             mouse.x + mouseMargins.Right * tooltipUnitsPerCursorUnit,
             mouse.y + mouseMargins.Top * tooltipUnitsPerCursorUnit
         );
+    }
+
+    private class OpenTooltip {
+        public PlacementConfig Config;
+
+        /// <summary>Placement last used for a rect reference; kept while it fits so the tooltip doesn't jump.</summary>
+        public Placement? CurrentPlacement;
+
+        public TooltipData Data;
+        public KeepOpenArea? KeepOpenArea;
+        public float PointerLeftKeepOpenAreaAt;
+        public RectTransform Reference;
+        public TooltipView View;
+
+        public bool IsShown => View && View.isActiveAndEnabled;
+        public bool IsTrackingMouse => !Reference;
+        public RectTransform Rect => (RectTransform)View.transform;
     }
 
     private readonly struct KeepOpenArea {

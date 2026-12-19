@@ -83,7 +83,7 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
     }
 
     private void OnDisable() {
-        if (_isPointerOver) Manager.HideTooltip();
+        if (_isPointerOver) Manager.HideTooltip((RectTransform)transform);
         // Disabled components get no OnPointerExit, so the flag would otherwise outlive the hover
         _isPointerOver = false;
     }
@@ -106,13 +106,14 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
 
     public void OnPointerExit(PointerEventData eventData) {
         // A tooltip kept open nearby is closed by the manager once the pointer is away from it, too
-        if (!keepOpenNearby) Manager.HideTooltip();
+        if (!keepOpenNearby) Manager.HideTooltip((RectTransform)transform);
         _isPointerOver = false;
     }
 
     public void SetData(TooltipData data) {
         _data?.Dispose();
         _data = data;
+        if (_isPointerOver && data == null) Manager.HideTooltip((RectTransform)transform);
         UpdateTooltip();
     }
 
@@ -123,7 +124,7 @@ public class TooltipTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitH
             if (keepOpenNearby) {
                 Manager.ShowTooltipKeptOpenNearby(_data, config, rect, (RectTransform)transform, keepOpenDistance);
             } else {
-                Manager.ShowTooltip(_data, config, rect);
+                Manager.ShowTooltip(_data, config, rect, (RectTransform)transform);
             }
         }
     }
